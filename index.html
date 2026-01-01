@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MiniCRAFT v1.23.148 - Ocean & Lakes</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=VT323&display=swap');
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'VT323', monospace; touch-action: none; user-select: none; }
+        .overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 1000; }
+        #main-menu { background: linear-gradient(rgba(0,0,0,0.6), rgba(0,0,0,0.6)), url('https://wallpaperaccess.com/full/46830.jpg') center/cover; }
+        #world-menu { background: #333; display: none; }
+        .title { color: #fff; font-size: 80px; text-shadow: 4px 4px #5d994e; margin-bottom: 30px; }
+        .btn { width: 300px; padding: 15px; margin: 10px; background: #5d994e; border: 4px solid #000; color: white; font-size: 24px; cursor: pointer; box-shadow: inset 4px 4px #8ed476; font-family: 'VT323'; }
+        #ui { position: fixed; inset: 0; pointer-events: none; display: none; z-index: 10; }
+        #crosshair { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: white; font-size: 30px; }
+        #controls { position: absolute; bottom: 30px; left: 30px; display: grid; grid-template-columns: repeat(3, 60px); pointer-events: auto; gap: 5px; }
+        .c-btn { width: 60px; height: 60px; background: rgba(0,0,0,0.5); border: 2px solid #fff; color: white; display: flex; align-items: center; justify-content: center; font-size: 24px; border-radius: 8px; }
+        #jump-btn { position: absolute; bottom: 40px; right: 40px; width: 70px; height: 70px; background: rgba(0,0,0,0.5); border: 2px solid #fff; color: white; border-radius: 50%; display: flex; align-items: center; justify-content: center; pointer-events: auto; }
+        #hotbar-wrap { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; pointer-events: auto; background: rgba(0,0,0,0.8); padding: 5px; border: 3px solid #111; }
+        .slot { width: 45px; height: 45px; border: 2px solid #555; display: flex; align-items: center; justify-content: center; }
+        .slot.selected { border-color: #fff; background: rgba(255,255,255,0.2); }
+        #stats { position: absolute; top: 10px; left: 10px; color: white; font-size: 20px; background: rgba(0,0,0,0.5); padding: 5px; }
+    </style>
+</head>
+<body>
+
+    <div id="main-menu" class="overlay">
+        <h1 class="title">MINECRAFT PRO</h1>
+        <button class="btn" onclick="openWorldMenu()">OYNA</button>
+    </div>
+
+    <div id="world-menu" class="overlay">
+        <h1 class="title" style="font-size: 50px;">DÜNYA SEÇ</h1>
+        <button class="btn" onclick="initGame()">YENİ OKYANUS DÜNYASI</button>
+        <button class="btn" style="background:#a32a2a;" onclick="location.reload()">VAZGEÇ</button>
+    </div>
+
+    <div id="ui">
+        <div id="stats">X: 0 Z: 0</div>
+        <div id="crosshair">+</div>
+        <div id="controls">
+            <div></div><div class="c-btn" id="w">▲</div><div></div>
+            <div class="c-btn" id="a">◀</div><div class="c-btn" id="s">▼</div><div class="c-btn" id="d">▶</div>
+        </div>
+        <div id="jump-btn">Zıpla</div>
+        <div id="hotbar-wrap"></div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/simplex-noise/2.4.0/simplex-noise.min.js"></script>
+
+    <script>
+        let gameActive = false, selectedIdx = 0, velocity = 0, isGrounded = false;
+        const keys = {w:0, s:0, a:0, d:0}, chunks = {}, simplex = new SimplexNoise();
+        const chunkSize = 16, renderDistance = 3, seaLevel = 4;
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 20, 70);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const ambient = new THREE.AmbientLight(0xffffff, 0.7);
+        const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+        sun.position.set(50, 100, 50);
+        scene.add(ambient, sun);
+
+        // Materyaller
+        const bData = [
+            {n:"Çimen", c1:"#5d994e", c2:"#4a7a3e"}, 
+            {n:"Toprak", c1:"#795548", c2:"#5d4037"},
+            {n:"Kum", c1:"#d1b584", c2:"#c2a472"}, 
+            {n:"Su", c1:"#40a4ff", c2:"#2e74ff", trans: true}
+        ];
+        const mats = [];
+        const hotbarWrap = document.getElementById('hotbar-wrap');
+
+        bData.forEach((b, i) => {
+            const canvas = document.createElement('canvas'); canvas.width = 16; canvas.height = 16;
+            const ctx = canvas.getContext('2d'); ctx.fillStyle = b.c1; ctx.fillRect(0,0,16,16);
+            ctx.fillStyle = b.c2; for(let p=0; p<30; p++) ctx.fillRect(Math.random()*16, Math.random()*16, 1, 1);
+            const tex = new THREE.CanvasTexture(canvas); tex.magFilter = THREE.NearestFilter;
+            mats.push(new THREE.MeshLambertMaterial({
+                map: tex, 
+                transparent: b.trans || false, 
+                opacity: b.trans ? 0.7 : 1.0
+            }));
+
+            const slot = document.createElement('div');
+            slot.className = `slot ${i===0?'selected':''}`;
+            slot.innerHTML = `<canvas width="16" height="16" style="width:32px;height:32px;image-rendering:pixelated;"></canvas>`;
+            slot.querySelector('canvas').getContext('2d').drawImage(canvas, 0, 0);
+            slot.onclick = () => {
+                selectedIdx = i;
+                document.querySelectorAll('.slot').forEach((s, idx) => s.classList.toggle('selected', idx === i));
+            };
+            hotbarWrap.appendChild(slot);
+        });
+
+        const boxGeom = new THREE.BoxGeometry(1, 1, 1);
+
+        function genChunk(cx, cz) {
+            const key = `${cx},${cz}`;
+            if(chunks[key]) return;
+            const group = new THREE.Group();
+            for(let x=0; x<chunkSize; x++) {
+                for(let z=0; z<chunkSize; z++) {
+                    const wx = cx * chunkSize + x;
+                    const wz = cz * chunkSize + z;
+                    
+                    // Gürültü (Noise) ile arazi yüksekliği
+                    const noise = simplex.noise2D(wx/50, wz/50);
+                    const h = Math.floor(noise * 8) + 5;
+
+                    // Blokları Yerleştir
+                    for(let y=0; y<Math.max(h, seaLevel); y++) {
+                        let mIdx;
+                        
+                        if (y < h) {
+                            // Arazi Blokları
+                            if (h <= seaLevel + 1) mIdx = 2; // Suya yakınsa Kum
+                            else if (y === h - 1) mIdx = 0; // En üst Çimen
+                            else if (y > h - 3) mIdx = 1;  // Altı Toprak
+                            else mIdx = 1; 
+                        } else {
+                            // Su Blokları (Okyanus/Göl)
+                            mIdx = 3; 
+                        }
+
+                        // Suyu sadece en üst katmanda göstererek performansı artırıyoruz
+                        if (mIdx === 3 && y < seaLevel - 1) continue; 
+
+                        const b = new THREE.Mesh(boxGeom, mats[mIdx]);
+                        b.position.set(wx, y, wz);
+                        group.add(b);
+                    }
+                }
+            }
+            scene.add(group);
+            chunks[key] = group;
+        }
+
+        function openWorldMenu() { document.getElementById('main-menu').style.display='none'; document.getElementById('world-menu').style.display='flex'; }
+        function initGame() { document.getElementById('world-menu').style.display='none'; document.getElementById('ui').style.display='block'; gameActive=true; camera.position.set(8, 15, 8); }
+
+        // Kontroller
+        const bind = (id, k) => {
+            const e = document.getElementById(id);
+            e.onpointerdown = () => keys[k] = 1; e.onpointerup = () => keys[k] = 0;
+        };
+        bind('w','w'); bind('s','s'); bind('a','a'); bind('d','d');
+        document.getElementById('jump-btn').onpointerdown = () => { if(isGrounded) velocity = 0.22; };
+
+        let lon = 0, lat = 0;
+        window.addEventListener('pointermove', (e) => {
+            if(gameActive && (e.pointerType === 'touch' || e.buttons === 1)) {
+                if(e.target.tagName === 'CANVAS') {
+                    lon -= e.movementX * 0.3; lat -= e.movementY * 0.3;
+                    lat = Math.max(-85, Math.min(85, lat));
+                }
+            }
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(gameActive) {
+                const pcx = Math.floor(camera.position.x/chunkSize);
+                const pcz = Math.floor(camera.position.z/chunkSize);
+                for(let x=pcx-renderDistance; x<=pcx+renderDistance; x++) {
+                    for(let z=pcz-renderDistance; z<=pcz+renderDistance; z++) genChunk(x,z);
+                }
+
+                camera.rotation.order = 'YXZ';
+                camera.rotation.y = THREE.MathUtils.degToRad(lon);
+                camera.rotation.x = THREE.MathUtils.degToRad(lat);
+
+                velocity -= 0.01; camera.position.y += velocity;
+                
+                // Arazi yüksekliği kontrolü
+                let noise = simplex.noise2D(Math.round(camera.position.x)/50, Math.round(camera.position.z)/50);
+                let terrainH = Math.max(Math.floor(noise * 8) + 5, seaLevel) + 1.2;
+
+                if(camera.position.y < terrainH) {
+                    camera.position.y = terrainH;
+                    velocity = 0;
+                    isGrounded = true;
+                } else { isGrounded = false; }
+
+                const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+                const side = new THREE.Vector3().crossVectors(camera.up, dir).normalize();
+                if(keys.w) camera.position.addScaledVector(dir, 0.15);
+                if(keys.s) camera.position.addScaledVector(dir, -0.15);
+                if(keys.a) camera.position.addScaledVector(side, 0.15);
+                if(keys.d) camera.position.addScaledVector(side, -0.15);
+                
+                document.getElementById('stats').innerText = `X: ${Math.round(camera.position.x)} Z: ${Math.round(camera.position.z)}`;
+            }
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
+</body>
+</html>
